@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1530" height="1270" viewBox="0 0 1530 1270" role="img" aria-labelledby="title description" font-family="Arial, Helvetica, sans-serif">
+<title id="title">Кто владеет данными маркетплейса</title><desc id="description">Карта включает входной слой, каталог, цены, остатки, заказы, платежи, прогноз доставки и склад. У каждого доменного сервиса своё хранилище. Kafka передаёт команды и события между владельцами.</desc>
+<defs>
+<marker id="nav" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#15334a"/></marker>
+<marker id="bus" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#006d65"/></marker>
+<marker id="mut" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#496073"/></marker>
+<marker id="amb" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#975400"/></marker>
+</defs>
+<rect x="0" y="0" width="1530" height="1270" rx="0" fill="#fff" stroke="none"/>
+<text x="40" y="39" fill="#006d65" font-size="15" font-weight="700" text-anchor="start">МАРКЕТПЛЕЙС  /  ПРЕДНОВОГОДНЯЯ АКЦИЯ</text>
+<text x="40" y="91" fill="#142c40" font-size="40" font-weight="700" text-anchor="start">Кто владеет данными маркетплейса</text>
+<text x="40" y="126" fill="#496073" font-size="21" font-weight="400" text-anchor="start">Database per Service · владелец меняет свои данные. Другие сервисы обращаются к его API или получают события.</text>
+<text x="45" y="193" fill="#142c40" font-size="21" font-weight="700" text-anchor="start">Сервис и ответственность</text>
+<text x="408" y="193" fill="#142c40" font-size="21" font-weight="700" text-anchor="start">Взаимодействия и паттерны</text>
+<text x="986" y="193" fill="#142c40" font-size="21" font-weight="700" text-anchor="start">Собственные данные и выбор хранилища</text>
+<rect x="40" y="220" width="1450" height="94" rx="8" fill="#f3f6f7" stroke="none"/>
+<text x="55" y="257" fill="#142c40" font-size="23" font-weight="700" text-anchor="start">Gateway, BFF и API сайта</text>
+<text x="55" y="287" fill="#496073" font-size="17" font-weight="400" text-anchor="start">Вход и форма ответа</text>
+<text x="408" y="257" fill="#142c40" font-size="20" font-weight="400" text-anchor="start">Клиенты → Gateway → BFF / API сайта</text>
+<text x="408" y="287" fill="#496073" font-size="17" font-weight="400" text-anchor="start">Маршрутизация, квоты, API Composition</text>
+<polyline points="914,267 966,267" fill="none" stroke="#006d65" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#bus)"/>
+<text x="986" y="257" fill="#006d65" font-size="21" font-weight="700" text-anchor="start">Без доменной БД</text>
+<text x="986" y="287" fill="#496073" font-size="17" font-weight="400" text-anchor="start">Настройки маршрутов и политик.</text>
+<rect x="40" y="329" width="1450" height="94" rx="8" fill="#fafbfb" stroke="none"/>
+<text x="55" y="366" fill="#142c40" font-size="23" font-weight="700" text-anchor="start">Каталог</text>
+<text x="55" y="396" fill="#496073" font-size="17" font-weight="400" text-anchor="start">Карточка, подборки и фото</text>
+<text x="408" y="366" fill="#142c40" font-size="20" font-weight="400" text-anchor="start">BFF / API сайта → каталог</text>
+<text x="408" y="396" fill="#496073" font-size="17" font-weight="400" text-anchor="start">CQRS, Cache-Aside, прогрев перед push</text>
+<polyline points="914,376 966,376" fill="none" stroke="#006d65" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#bus)"/>
+<text x="986" y="366" fill="#006d65" font-size="21" font-weight="700" text-anchor="start">PostgreSQL + Redis + объектное хранилище</text>
+<text x="986" y="396" fill="#496073" font-size="17" font-weight="400" text-anchor="start">Карточки и проекции, горячие ключи, файлы.</text>
+<rect x="40" y="438" width="1450" height="94" rx="8" fill="#f3f6f7" stroke="none"/>
+<text x="55" y="475" fill="#142c40" font-size="23" font-weight="700" text-anchor="start">Цены</text>
+<text x="55" y="505" fill="#496073" font-size="17" font-weight="400" text-anchor="start">Предложение и срок акции</text>
+<text x="408" y="475" fill="#142c40" font-size="20" font-weight="400" text-anchor="start">Заказы → цены: получить цену с версией</text>
+<text x="408" y="505" fill="#496073" font-size="17" font-weight="400" text-anchor="start">Изменения предложения → outbox → Kafka</text>
+<polyline points="914,485 966,485" fill="none" stroke="#006d65" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#bus)"/>
+<text x="986" y="475" fill="#006d65" font-size="21" font-weight="700" text-anchor="start">PostgreSQL</text>
+<text x="986" y="505" fill="#496073" font-size="17" font-weight="400" text-anchor="start">Версии цен и интервалы действия акций.</text>
+<rect x="40" y="547" width="1450" height="94" rx="8" fill="#fafbfb" stroke="none"/>
+<text x="55" y="584" fill="#142c40" font-size="23" font-weight="700" text-anchor="start">Остатки</text>
+<text x="55" y="614" fill="#496073" font-size="17" font-weight="400" text-anchor="start">Количество и жизненный цикл резерва</text>
+<text x="408" y="584" fill="#142c40" font-size="20" font-weight="400" text-anchor="start">Заказы / платежи → API резерва</text>
+<text x="408" y="614" fill="#496073" font-size="17" font-weight="400" text-anchor="start">Условный UPDATE, идемпотентные переходы</text>
+<polyline points="914,594 966,594" fill="none" stroke="#006d65" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#bus)"/>
+<text x="986" y="584" fill="#006d65" font-size="21" font-weight="700" text-anchor="start">PostgreSQL</text>
+<text x="986" y="614" fill="#496073" font-size="17" font-weight="400" text-anchor="start">Остаток по SKU и складу, резервы, outbox.</text>
+<rect x="40" y="656" width="1450" height="94" rx="8" fill="#f3f6f7" stroke="none"/>
+<text x="55" y="693" fill="#142c40" font-size="23" font-weight="700" text-anchor="start">Заказы</text>
+<text x="55" y="723" fill="#496073" font-size="17" font-weight="400" text-anchor="start">Состав, цена покупки, статус</text>
+<text x="408" y="693" fill="#142c40" font-size="20" font-weight="400" text-anchor="start">Оркестратор Saga, идемпотентный вход</text>
+<text x="408" y="723" fill="#496073" font-size="17" font-weight="400" text-anchor="start">Команды и события через outbox / inbox</text>
+<polyline points="914,703 966,703" fill="none" stroke="#006d65" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#bus)"/>
+<text x="986" y="693" fill="#006d65" font-size="21" font-weight="700" text-anchor="start">PostgreSQL</text>
+<text x="986" y="723" fill="#496073" font-size="17" font-weight="400" text-anchor="start">Заказ, ключ покупки, шаги saga и таймеры.</text>
+<rect x="40" y="765" width="1450" height="94" rx="8" fill="#fafbfb" stroke="none"/>
+<text x="55" y="802" fill="#142c40" font-size="23" font-weight="700" text-anchor="start">Платежи</text>
+<text x="55" y="832" fill="#496073" font-size="17" font-weight="400" text-anchor="start">Попытка списания и её исход</text>
+<text x="408" y="802" fill="#142c40" font-size="20" font-weight="400" text-anchor="start">Kafka → платежи → платёжный провайдер</text>
+<text x="408" y="832" fill="#496073" font-size="17" font-weight="400" text-anchor="start">Ключ платежа, Retry сверки, общий Rate Limit</text>
+<polyline points="914,812 966,812" fill="none" stroke="#006d65" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#bus)"/>
+<text x="986" y="802" fill="#006d65" font-size="21" font-weight="700" text-anchor="start">PostgreSQL</text>
+<text x="986" y="832" fill="#496073" font-size="17" font-weight="400" text-anchor="start">Сумма, валюта, ключ провайдера и исход.</text>
+<rect x="40" y="874" width="1450" height="94" rx="8" fill="#f3f6f7" stroke="none"/>
+<text x="55" y="911" fill="#142c40" font-size="23" font-weight="700" text-anchor="start">Прогноз доставки</text>
+<text x="55" y="941" fill="#496073" font-size="17" font-weight="400" text-anchor="start">Оценка срока по региону</text>
+<text x="408" y="911" fill="#142c40" font-size="20" font-weight="400" text-anchor="start">BFF / API сайта → прогноз → перевозчик</text>
+<text x="408" y="941" fill="#496073" font-size="17" font-weight="400" text-anchor="start">Timeout, circuit breaker, bulkhead, fallback</text>
+<polyline points="914,921 966,921" fill="none" stroke="#006d65" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#bus)"/>
+<text x="986" y="911" fill="#006d65" font-size="21" font-weight="700" text-anchor="start">Redis с TTL</text>
+<text x="986" y="941" fill="#496073" font-size="17" font-weight="400" text-anchor="start">Восстановимый прогноз по маршруту и тарифу.</text>
+<rect x="40" y="983" width="1450" height="94" rx="8" fill="#fafbfb" stroke="none"/>
+<text x="55" y="1020" fill="#142c40" font-size="23" font-weight="700" text-anchor="start">Склад</text>
+<text x="55" y="1050" fill="#496073" font-size="17" font-weight="400" text-anchor="start">Задание на сборку заказа</text>
+<text x="408" y="1020" fill="#142c40" font-size="20" font-weight="400" text-anchor="start">OrderConfirmed → Kafka → склад</text>
+<text x="408" y="1050" fill="#496073" font-size="17" font-weight="400" text-anchor="start">Idempotent Consumer, уникальное задание</text>
+<polyline points="914,1030 966,1030" fill="none" stroke="#006d65" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#bus)"/>
+<text x="986" y="1020" fill="#006d65" font-size="21" font-weight="700" text-anchor="start">PostgreSQL</text>
+<text x="986" y="1050" fill="#496073" font-size="17" font-weight="400" text-anchor="start">Inbox и задание на сборку в одной транзакции.</text>
+<rect x="40" y="1113" width="1450" height="105" rx="10" fill="#e6f4f0" stroke="none"/>
+<text x="58" y="1151" fill="#006d65" font-size="23" font-weight="700" text-anchor="start">Kafka  /  транспорт между владельцами</text>
+<text x="58" y="1186" fill="#142c40" font-size="19" font-weight="400" text-anchor="start">Каталог получает изменения по SKU. Платежи получают команды, заказы — исходы оплаты, склад — подтверждения заказов.</text>
+</svg>

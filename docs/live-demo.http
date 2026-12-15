@@ -1,0 +1,78 @@
+@baseUrl = http://localhost:8080
+
+### 01 Создать заказ — HTTP 201, запомнить orderId
+POST {{baseUrl}}/api/demo/orders
+
+### 02 Kafka ACK → сбой до markPublished — HTTP 503
+# detail: Injected crash after Kafka ACK before DB mark; JVM продолжает работу
+POST {{baseUrl}}/api/demo/relay?crashAfterAck=true
+
+### 03 Посмотреть состояние — pending=1; дождаться inbox и Shipment
+GET {{baseUrl}}/api/demo/outbox
+
+### 04 Повторить relay — published=1
+# Исключение в 02 освободило ShedLock. После реального падения JVM нужен lockAtMostFor.
+POST {{baseUrl}}/api/demo/relay
+
+### 05 Итог — обновлять до duplicateAttempts +1; Shipment не вырос
+GET {{baseUrl}}/api/demo/outbox
+
+### HTTP: сброс breaker и два временных отказа
+POST {{baseUrl}}/api/demo/stock/reset
+
+### Подготовить 503, 503, 200
+POST {{baseUrl}}/api/demo/stock/scenario?failures=2
+
+### Успех после retry; +3 к demo_stock_attempts_total, +2 к demo_stock_retries_total
+POST {{baseUrl}}/api/demo/stock
+
+### Метрики физических попыток, retry и состояний circuit breaker
+GET {{baseUrl}}/actuator/prometheus
+
+### HTTP: открыть breaker (перед сценарием сбросить статистику)
+POST {{baseUrl}}/api/demo/stock/reset
+
+### Постоянный 503
+POST {{baseUrl}}/api/demo/stock/scenario?failures=100
+
+### 3 попытки, HTTP 503, CLOSED
+POST {{baseUrl}}/api/demo/stock
+
+### Четвёртая физическая ошибка открывает breaker; следующий retry отклонён
+POST {{baseUrl}}/api/demo/stock
+
+### OPEN: HTTP 503 без обращения к зависимости
+POST {{baseUrl}}/api/demo/stock
+
+### Восстановить зависимость; после открытия breaker подождать 5 секунд
+POST {{baseUrl}}/api/demo/stock/scenario?failures=0
+
+### Первая успешная проба — HALF_OPEN
+POST {{baseUrl}}/api/demo/stock
+
+### Вторая успешная проба — CLOSED
+POST {{baseUrl}}/api/demo/stock
+
+### HTTP: 400 не повторяется и не портит окно breaker
+POST {{baseUrl}}/api/demo/stock/reset
+
+### Подготовить ошибку валидации
+POST {{baseUrl}}/api/demo/stock/scenario?failures=10&status=400
+
+### HTTP 503 диагностического endpoint; downstream 400, ровно 1 попытка, CLOSED
+POST {{baseUrl}}/api/demo/stock
+
+### HTTP: read timeout 400ms при задержке 1200ms
+POST {{baseUrl}}/api/demo/stock/reset
+
+### Подготовить медленную зависимость
+POST {{baseUrl}}/api/demo/stock/scenario?delayMs=1200
+
+### HTTP 503, ResourceAccessException, 3 ограниченные по времени попытки
+POST {{baseUrl}}/api/demo/stock
+
+### После показа вернуть здоровую заглушку
+POST {{baseUrl}}/api/demo/stock/scenario?failures=0&delayMs=0
+
+### Сбросить breaker
+POST {{baseUrl}}/api/demo/stock/reset

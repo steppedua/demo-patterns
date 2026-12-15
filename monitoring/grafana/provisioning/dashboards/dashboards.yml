@@ -1,0 +1,7 @@
+apiVersion: 1
+providers:
+  - name: patterns
+    folder: Microservice patterns
+    type: file
+    options:
+      path: /var/lib/grafana/dashboards
