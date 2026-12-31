@@ -1,8 +1,8 @@
 {
   "uid": "outbox",
-  "title": "02 · Transactional outbox",
+  "title": "02 · Outbox и Inbox",
   "schemaVersion": 40,
-  "version": 1,
+  "version": 3,
   "refresh": "5s",
   "time": {
     "from": "now-15m",
@@ -18,8 +18,8 @@
   "panels": [
     {
       "id": 1,
-      "title": "Pending events",
-      "description": "",
+      "title": "События в ожидании публикации",
+      "description": "Строки Outbox без отметки published_at в общей БД.",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
@@ -34,8 +34,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "demo_outbox_pending",
-          "legendFormat": "{{__name__}}",
+          "expr": "outbox_pending",
+          "legendFormat": "Ожидают публикации",
           "exemplar": true
         }
       ],
@@ -58,8 +58,8 @@
     },
     {
       "id": 2,
-      "title": "Возраст самого старого pending",
-      "description": "",
+      "title": "Возраст самого старого события в очереди",
+      "description": "Время с момента создания старейшей неподтверждённой записи. Пустая очередь даёт 0.",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
@@ -74,8 +74,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "demo_outbox_oldest_seconds",
-          "legendFormat": "{{__name__}}",
+          "expr": "outbox_oldest_seconds",
+          "legendFormat": "Ожидание",
           "exemplar": true
         }
       ],
@@ -98,8 +98,8 @@
     },
     {
       "id": 3,
-      "title": "Помеченные публикации и ошибки / sec",
-      "description": "published — успешная отметка в БД, не все Kafka ACK: искусственный сбой оставляет pending.",
+      "title": "Публикации и ошибки отправки в секунду",
+      "description": "Публикация учитывается после коммита. При сбое между ACK и коммитом возможна повторная отправка.",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
@@ -114,8 +114,14 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "rate({__name__=~\"demo_outbox_(published|failures)_total\"}[1m])",
-          "legendFormat": "{{__name__}}",
+          "expr": "rate(outbox_published_total[1m])",
+          "legendFormat": "Отмечены в БД",
+          "exemplar": true
+        },
+        {
+          "refId": "B",
+          "expr": "rate(outbox_failures_total[1m])",
+          "legendFormat": "Ошибки Kafka",
           "exemplar": true
         }
       ],
@@ -138,8 +144,8 @@
     },
     {
       "id": 4,
-      "title": "Доставки и дубли, всего с запуска",
-      "description": "",
+      "title": "Обработка Inbox с запуска приложения",
+      "description": "В полученные входят дубли и ошибки. После отката обработчик подтверждает сообщение, доставку нужно восстановить вручную.",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
@@ -154,8 +160,20 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "{__name__=~\"demo_consumer_(deliveries|duplicates)_total\"}",
-          "legendFormat": "{{__name__}}",
+          "expr": "inbox_received_total",
+          "legendFormat": "Получено",
+          "exemplar": true
+        },
+        {
+          "refId": "B",
+          "expr": "inbox_duplicates_total",
+          "legendFormat": "Дубли",
+          "exemplar": true
+        },
+        {
+          "refId": "C",
+          "expr": "inbox_skipped_total",
+          "legendFormat": "Ошибки обработки",
           "exemplar": true
         }
       ],
@@ -178,7 +196,7 @@
     },
     {
       "id": 5,
-      "title": "Доставки товара (строки в БД)",
+      "title": "Доставки в БД",
       "description": "При повторной доставке одного eventId число не увеличивается.",
       "type": "timeseries",
       "datasource": {
@@ -194,8 +212,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "demo_shipments",
-          "legendFormat": "{{__name__}}",
+          "expr": "deliveries_count",
+          "legendFormat": "Доставки",
           "exemplar": true
         }
       ],
@@ -218,7 +236,7 @@
     },
     {
       "id": 6,
-      "title": "Скорость доставки событий / sec",
+      "title": "Обработка сообщений в секунду",
       "description": "",
       "type": "timeseries",
       "datasource": {
@@ -234,8 +252,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "rate(demo_consumer_deliveries_total[1m])",
-          "legendFormat": "{{__name__}}",
+          "expr": "rate(inbox_received_total[1m])",
+          "legendFormat": "Получено",
           "exemplar": true
         }
       ],
@@ -273,21 +291,39 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "{service_name=\"demo-patterns\"} |~ \"outbox_|shipment_|duplicate_|order_\""
+          "expr": "{service_name=\"patterns-mini\"} |~ \"Kafka ACK|Outbox pending|Inbox processing|Inbox duplicate|Skipping failed OrderCreated\""
         }
       ],
       "options": {
         "showTime": true,
         "wrapLogMessage": true,
         "sortOrder": "Descending"
-      }
+      },
+      "description": "Сопоставляйте публикацию и обработку по eventId. У записи Inbox откройте TraceID для перехода в Tempo."
     }
   ],
   "links": [
     {
-      "title": "Доклад",
-      "url": "http://localhost:8080",
-      "targetBlank": true
+      "title": "HTTP",
+      "type": "link",
+      "url": "/d/resilience",
+      "includeVars": false,
+      "keepTime": true,
+      "targetBlank": false
+    },
+    {
+      "title": "Circuit Breaker",
+      "type": "link",
+      "url": "/d/circuit-breaker",
+      "includeVars": false,
+      "keepTime": true,
+      "targetBlank": false
+    },
+    {
+      "title": "Паттерны",
+      "url": "http://127.0.0.1:18080/",
+      "targetBlank": true,
+      "type": "link"
     }
   ]
 }

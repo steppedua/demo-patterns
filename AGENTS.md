@@ -1,45 +1,111 @@
-# Контекст для LLM: demo-patterns
+# demo-patterns
 
-## Цель и границы
-- Учебный доклад на русском о практическом выборе микросервисных паттернов.
-- `docs/index.html` — автономный рассказ с моделью распределённого сбоя и расширенным справочником условий выбора, выгоды и цены паттернов; за 35 минут используется опорный маршрут, остальные карточки — для подготовки и вопросов. Inline CSS, без кликабельных ссылок и контролов, CDN, браузерных симуляций и сборки npm.
-- Основной показ идёт на живом Java-стенде: ручные запросы в `docs/live-demo.http`, пояснения и маршрут на 35 минут в `docs/LIVE_DEMO.md`.
-- Стенд: Java 25, Spring Boot 4.1.2, Spring Data JPA, PostgreSQL, Kafka, Resilience4j.
-- Это один процесс, две схемы БД и отдельный брокер. Не называйте его независимо развёрнутыми микросервисами.
-- Реализованы два кейса: transactional outbox/inbox и HTTP timeout/retry/circuit breaker.
-- Saga, gateway, BFF и прочие паттерны объясняются в HTML и конспекте, но не реализованы в backend.
+Учебный проект на Java и Spring Boot. На одном бизнес-сценарии покажи, что происходит при откате транзакции, повторной
+доставке сообщения и сбое внешнего API. Для каждого опыта должно быть понятно, как вызвать сбой и где увидеть результат.
 
-## Навигация
-- `ordering/OrderService`: Order и OutboxMessage с готовым JSON payload в одной `@Transactional` операции. Сериализуется отдельный OrderCreatedEvent, не JPA entity.
-- `outbox/OutboxRelay`: @SchedulerLock прямо на методе отправителя; bounded read → send → ACK → markPublished. `OutboxWorker` включает polling через OUTBOX_POLLING_ENABLED=true; по умолчанию ручной показ.
-- `outbox/OutboxLockConfiguration`: ShedLock JDBC provider с ordering.shedlock и usingDbTime. `OutboxRepository` читает pending/историю/метрики и транзакционно отмечает каждую подтверждённую публикацию; entity не создаёт DTO.
-- `demo/DemoController`: общие HTTP-маршруты заказов, состояния, relay и stock. Чтение делегируется `DemoSnapshotService`; транзакция REPEATABLE_READ находится в сервисе, DTO — `DemoSnapshot`. Только этот учебный read use case читает обе схемы. Счётчик дублей хранится в памяти и не входит в DB-снимок.
-- `shipping/ShipmentService`: inbox claim и Shipment в одной DB-транзакции.
-- `inventory/StockService`: HTTP GET с `@Retry` и `@CircuitBreaker`; настройки и явный порядок `Retry(CircuitBreaker(HTTP))` — в application.yml. `StockConfiguration` создаёт RestClient с таймаутами и метрики/listeners. `demo/StockDemoService` оформляет диагностику и reset; StockResult — demo DTO. Число физических попыток — метрика, не разность глобальных счётчиков внутри HTTP-ответа. Аннотации работают только через Spring proxy; тестировать реальный proxy и HTTP.
-- `messaging/`: отдельный versioned event record; не сериализуйте JPA entities в Kafka.
-- `src/main/resources/schema.sql`: начальная схема; Hibernate validate, не auto-update. Старой базе нужны миграции `docker/postgres/upgrade-outbox-payload.sql` и `upgrade-outbox-lock.sql`, без очистки данных. При смене стратегии блокировок остановить все старые relay.
-- `docs/LIVE_DEMO.md` и `docs/live-demo.http`: ручной живой показ; `README.md`: запуск и фактический статус проверок.
+## Согласованный каркас
 
-## Инварианты, которые нужно сохранять
-- Kafka send не входит в локальную JPA-транзакцию; не держите DB transaction вокруг сети. Sender вызывается через Spring/ShedLock proxy только из scheduler или HTTP вне бизнес-транзакций. Не добавляйте propagation-обходы. @SchedulerLock защищает весь запуск; короткий markPublished выполняется после ACK.
-- Crash после ACK до mark может дать повтор. Не обещайте exactly-once.
-- Inbox: уникальный eventId + атомарный `ON CONFLICT DO NOTHING` + effect в одной транзакции.
-- Не заменяйте claim на `exists + save` или try/catch unique violation внутри повреждённой транзакции.
-- Ошибка effect откатывает receipt, чтобы следующий повтор мог выполнить бизнес-операцию.
-- Shipment с назначенным UUID использует `Persistable`, чтобы create делал INSERT, а не merge/update.
-- Не retry ошибки валидации и OPEN breaker; изменение порядка декораторов меняет статистику и поведение.
-- Timeout не означает, что удалённый side effect не произошёл. Платежи требуют стабильного ключа и проверки исхода.
-- Не обходите @SchedulerLock прямым вызовом new/self-invocation. примитивный return type не поддерживается ShedLock, занятый запуск возвращает null. HTTP переводит его в published=0. lockAtMostFor должен превышать всю пачку с запасом; истечение срока допускает перекрытие отправок. Inbox обязателен. Не удаляйте строки shedlock вручную: provider кеширует их существование.
-- Учебный listener явно делает все обрабатываемые исключения retryable через setClassifications, чтобы default logging recoverer не пропускал записи. Infinite retry блокирует partition; это демонстрационная политика, не production-рекомендация и не обработка JVM Error.
+- Один Gradle-модуль и одно приложение Spring Boot. В Docker Compose работают PostgreSQL, Kafka, WireMock,
+  Grafana, Prometheus, Alloy, Loki и Tempo. Для
+  конкуренции запускай два процесса одного JAR на портах 18080 и 18081.
+- Для работы с БД используй репозитории Spring Data JPA. Для выборки Outbox нужен `@Lock(PESSIMISTIC_WRITE)` с
+  `SKIP LOCKED`. Не добавляй прямой JDBC, JdbcTemplate или native SQL в Java. Для ShedLock используй JPA-провайдер в
+  `MessagingConfig`.
+- Сохраняй бизнес-изменения и события в PostgreSQL. HTTP-ключ хранится в `orders`. Публикация идёт в Kafka, создание
+  доставки проходит через Inbox. Отдельный GET тарифа идёт к WireMock через Resilience4j.
+- Сценарии проверяй вручную по `README.md`. По просьбе пользователя тестовые классы для демо не нужны.
 
-## Стиль и проверки
-- Код должен быть понятен во время доклада: constructor injection, небольшие методы, явные транзакционные границы.
-- Держите JPA entity, integration event и HTTP DTO отдельными. Не добавляйте слои без причины.
-- Формат: Google Java Format 1.28.0 AOSP, `./gradlew spotlessApply` / `spotlessCheck`.
-- Unit/HTTP: `./gradlew test`; настоящие PostgreSQL/Kafka: `docker compose --profile test run --build --rm tests`.
-- Integration profile использует только `TEST_DB_URL`/`patterns_test`; `IntegrationDatabaseGuard` проверяет URL до `schema.sql`, а тесты проверяют фактическое имя БД перед TRUNCATE. Не указывайте рабочую БД.
-- Структура HTML: `node --test scripts/test-talk.mjs`; дополнительно нужна ручная браузерная проверка.
-- `processResources` копирует `docs/index.html` в static resources. Не создавайте вторую расходящуюся копию страницы.
-- При изменении Java-кейсов обновляйте обзор HTML, живой сценарий и README; различайте реализованный код и рекомендации.
-- Не публикуйте выдуманную частотность использования паттернов; связывайте рекомендации с условиями и компромиссами.
-- Запускайте подходящие проверки и честно отмечайте невыполненные. Компиляция javac не заменяет Gradle/Boot startup.
+Перед правками смотри `git status --short`. Сохраняй изменения пользователя, в том числе удаления. Отделяй
+запланированные возможности от уже доступных.
+
+## Стек и навыки
+
+Используй Gradle Wrapper и версии из `build.gradle.kts`. В проекте выбраны Java 25, Spring Boot 4, Web MVC, RestClient,
+Spring Data JPA, PostgreSQL, Kafka, ShedLock и Resilience4j. Точка входа —
+`org.example.demopatterns.DemoPatternsApplication`.
+
+Применяй все доступные навыки, относящиеся к текущей задаче. Читай их `SKILL.md` перед применением.
+
+- Архитектура — `architecture-blueprint-generator` и `cloud-design-patterns`. Покажи поток данных, владельца каждого
+  изменения, границы транзакций и последствия сбоев.
+- Java и Spring Boot — `java-development`, `java-springboot`. Проверяй транзакционные вызовы через Spring-прокси и выбор
+  одной стратегии Outbox.
+- Хранение данных — `postgresql-code-review` и, для JPA-сущностей, `java-hibernate-jpa`. Проверяй блокировки и
+  ограничения уникальности на PostgreSQL.
+- Из набора Amplicode применяй `spring-data-jpa` и `kafka-configuration` для репозиториев и обмена событиями,
+  `crud-rest-controller` и `dto-creator` для HTTP API. Если Spring MCP недоступен, сверяй рекомендации с исходниками и
+  проверяй результат через Gradle и локальный стенд.
+- При отдельной задаче на автоматизацию проверок применяй `java-junit`, `spring-boot-testing` и при необходимости
+  `java-testcontainers`.
+- Наблюдаемость — `spring-observability`. Покажи, как проследить повторную доставку по `eventId` и отличить её от
+  повторного HTTP-запроса.
+- Документация — `documentation-writer` для инструкций и сравнительной таблицы, `java-docs` для контрактов Java. Для
+  каждого опыта укажи действие и наблюдаемый результат.
+
+## Структура и объём кода
+
+- Группируй классы по слоям (`controller`, `service`, `repository`, `entity`, `dto`). Добавляй пакеты по мере
+  необходимости.
+- Оформляй сущности по образцу `mm-oms`. Для пустого конструктора достаточно обычного `@NoArgsConstructor`. Используй
+  простые идентификаторы. В Inbox оставь числовой `id` и уникальность пары `(consumer, eventId)` в БД.
+- Для простых выборок используй методы Spring Data по имени. Не выноси запросы в строковые константы. В режиме
+  `skip-locked` держи блокировку события до записи результата отправки. В режиме `shedlock` блокируй задачу целиком.
+- Сохраняй демо компактным. Избегай классов, которые только делегируют вызов, и интерфейсов без практической пользы. В
+  двух вариантах Outbox переиспользуй код отправки в Kafka, а различия в блокировках оставь видимыми.
+- Для DTO и событий предпочитай `record`. Внедряй зависимости через конструктор, используй уже подключённый Lombok для
+  сокращения шаблонного кода. Границы транзакций задавай в сервисах.
+- Настройки таймаутов, повторов и планировщиков выноси в конфигурацию. Идентификаторы событий используй для поиска в
+  логах, в метриках оставляй только метки с ограниченным набором значений.
+- Делай паттерны видимыми в местах применения. Внешний GET в `DeliveryClient.quote` использует аннотации Resilience4j
+  `@TimeLimiter`, `@Retry` и `@CircuitBreaker`. Порядок их выполнения задавай в `application.yml`.
+- Перед сдачей сверь реализацию с договорённостями выше. Проверь сборку, примеры из `docs/demo.http`, описание в README
+  и таблицу паттернов. Для проверки повторов сравни события Actuator с реальными запросами в WireMock.
+
+## Гарантии и проверки
+
+- **Outbox.** Записывай бизнес-изменение и событие в одной транзакции PostgreSQL. При откате не должно остаться ни одной
+  из этих записей. Публикуй после коммита, отмечай отправку только после подтверждения Kafka. Воспроизведи сбой между
+  подтверждением и сохранением результата. При повторе сохрани исходный `eventId`. Доставка допускает дубли
+  (at-least-once).
+- **Пакетная отправка.** В `OrderOutboxSender` дождись завершения отправок через `CompletableFuture.allOf`.
+  Сохраняй результаты через JPA в потоке планировщика. При частичном сбое отмечай только подтверждённые события.
+  Очистка по сроку хранения затрагивает только отправленные записи. После неё статус заказа и `eventId` сохраняются.
+- **Конкуренция.** Сравни два экземпляра приложения. В варианте с блокировкой строк покажи, как они разбирают разные
+  записи и как возобновляется работа после падения. В варианте с ShedLock покажи пропуск занятой задачи и риск
+  параллельного запуска при превышении `lockAtMostFor`. Для одной очереди включай одну стратегию на всех экземплярах.
+- **Inbox.** Обеспечь уникальность пары `(consumer, eventId)` в БД. Фиксируй запись Inbox и бизнес-изменение в одной
+  транзакции через `TransactionTemplate`. После её завершения в `DeliveryService` вызывай `ack.acknowledge()` один раз
+  при успехе, дубле и перехваченной ошибке. При откате логируй идентификаторы и исключение. Проверяй смещение
+  группы `delivery` и обработку следующей записи в том же разделе.
+- **Idempotency-Key.** Определи область уникальности ключа и способ сравнения запросов. Повтор того же запроса должен
+  вернуть сохранённый результат. Другие данные с тем же ключом должны вызвать конфликт. Проверь два одновременных
+  запроса и отсутствие второго события в Outbox.
+- **Внешний HTTP.** Выполняй вызов вне транзакции БД. Ограничь время соединения, ожидание ответа, число попыток и общее
+  время операции. Повторяй только безопасные для повтора операции при временных ошибках. Зафиксируй, как Circuit Breaker
+  учитывает попытки. Покажи переходы `CLOSED → OPEN → HALF_OPEN → CLOSED` и отсутствие сетевых вызовов в `OPEN`.
+
+## Сборка и тестирование
+
+Запускай команды из корня проекта с JDK 25. На macOS для текущей сессии можно выполнить
+`export JAVA_HOME="$(/usr/libexec/java_home -v 25)"`.
+
+- `docker compose up -d --wait` запускает локальные зависимости. `docker compose down` останавливает их с сохранением
+  томов.
+- `./gradlew build` собирает JAR в `build/libs/` и запускает Spotless (Google Java Format, AOSP). Задача
+  `verifyPatternsPackaging` сверяет `docs/patterns.html` с файлом `static/index.html` внутри JAR.
+- `./gradlew bootRun` запускает приложение. По умолчанию работает `skip-locked`. Для второго режима используй
+  `./gradlew bootRun --args='--app.outbox.strategy=shedlock'`.
+- Для опытов с отказами используй отдельное окружение, например `docker compose -p patterns-mini-qa up -d --wait postgres kafka wiremock`, когда
+  порты основного стенда свободны. Проверяй HTTP-ответы, журналы обоих экземпляров и строки БД. Указывай выполненные
+  проверки и их ограничения.
+
+## Документация демо
+
+Пиши пояснения по-русски. Для единой таблицы укажи паттерн или вариант реализации, проблему, механизм, гарантию,
+ограничения, способ воспроизвести сбой и ссылку на источник. Различай сам паттерн и способ координации публикации.
+
+Основной ориентир — [каталог microservices.io](https://microservices.io/patterns/index.html). Для демо особенно
+важны [Transactional Outbox](https://microservices.io/patterns/data/transactional-outbox.html), [Polling Publisher](https://microservices.io/patterns/data/polling-publisher.html), [Idempotent Consumer](https://microservices.io/patterns/communication-style/idempotent-consumer.html)
+и [Circuit Breaker](https://microservices.io/patterns/reliability/circuit-breaker.html). Поведение блокировок сверяй с
+документацией [PostgreSQL](https://www.postgresql.org/docs/current/sql-select.html)
+и [ShedLock](https://github.com/lukas-krecan/ShedLock#behavior).

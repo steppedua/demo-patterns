@@ -1,0 +1,51 @@
+@base = http://127.0.0.1:18080
+@key = demo-1
+
+### Создайте заказ. Повторите этот же запрос и сравните orderId. Для нового заказа смените key.
+POST {{base}}/api/orders
+Content-Type: application/json
+Idempotency-Key: {{key}}
+
+{"sku":"BOOK","quantity":2}
+
+> {% client.global.set("demoOrderId", response.body.orderId); %}
+
+### Проверьте результат после обработки Kafka. Оба флага станут true.
+GET {{base}}/api/orders/{{demoOrderId}}
+
+### Тот же ключ с другим количеством даёт 409
+POST {{base}}/api/orders
+Content-Type: application/json
+Idempotency-Key: {{key}}
+
+{"sku":"BOOK","quantity":3}
+
+### Начните на свежем экземпляре. Успешный GET вернёт 250 RUB
+GET {{base}}/api/delivery/quotes/local
+
+### @Retry. Первая попытка получает 503, повтор возвращает 300 RUB
+GET {{base}}/api/delivery/quotes/flaky
+
+### Убедитесь, что для delivery пришли события RETRY и SUCCESS
+GET {{base}}/actuator/retryevents/delivery
+
+### @CircuitBreaker. После local и flaky ещё три ошибки откроют цепь. Сам запрос вернёт 502
+GET {{base}}/api/delivery/quotes/down
+
+### Сразу проверьте состояние OPEN. В окне 6 попыток и 4 ошибки
+GET {{base}}/actuator/circuitbreakers
+
+### В течение 15 с получите 503 без HTTP-вызова. Затем выполните дважды для восстановления
+GET {{base}}/api/delivery/quotes/local
+
+### История переходов CLOSED → OPEN → HALF_OPEN → CLOSED
+GET {{base}}/actuator/circuitbreakerevents/delivery/STATE_TRANSITION
+
+### @TimeLimiter. В состоянии CLOSED медленный ответ приводит к 504 через 7 с
+GET {{base}}/api/delivery/quotes/slow
+
+### Подтверждение срабатывания общего таймаута
+GET {{base}}/actuator/timelimiterevents/delivery/TIMEOUT
+
+### Реальные вызовы WireMock. Сравните loggedDate у трёх запросов /quotes/down
+GET http://127.0.0.1:18089/__admin/requests

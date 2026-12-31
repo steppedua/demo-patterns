@@ -1,6 +1,0 @@
-spring:
-  datasource:
-    url: ${TEST_DB_URL:jdbc:postgresql://localhost:5432/patterns_test}
-demo:
-  messaging:
-    polling-enabled: false

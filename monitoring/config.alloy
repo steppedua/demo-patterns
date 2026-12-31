@@ -1,5 +1,5 @@
 local.file_match "app" {
-  path_targets = [{"__path__" = "/var/log/app/application.log", "service_name" = "demo-patterns"}]
+  path_targets = [{"__path__" = "/var/log/app/application-*.log", "service_name" = "patterns-mini"}]
   sync_period = "5s"
 }
 loki.source.file "app" {

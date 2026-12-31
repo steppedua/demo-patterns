@@ -1,105 +1,162 @@
-# Паттерны микросервисов на практике
+# Заказ → Kafka → доставка
 
-[HTML](docs/index.html) — автономный рассказ и справочник 36 решений и практик: когда применять, какую пользу получить и какой ценой; кликабельных элементов в нём нет. За 35 минут рассказываются шесть опорных решений, остальные карточки служат для подготовки и вопросов. Практическая часть идёт на **работающем Java-стенде**: откройте [пошаговый сценарий](docs/LIVE_DEMO.md) и запускайте пять типов запросов из [live-demo.http](docs/live-demo.http) кнопками в IntelliJ IDEA. GET состояния можно повторить, пока Kafka consumer не завершит работу. [Конспект с источниками](docs/PATTERNS_EXPLAINED.md) дополняет HTML.
+Одно приложение Spring Boot, два варианта публикации Outbox. Создание заказа и создание доставки разделены Kafka. Расчёт тарифа — отдельный HTTP-запрос к WireMock.
 
-Стенд: Java 25, Spring Boot 4.1.2, PostgreSQL, Kafka, Resilience4j. Это **один процесс с двумя схемами БД и отдельным брокером**, а не независимо развёрнутые микросервисы. В Java реализованы outbox/inbox и HTTP timeout/retry/circuit breaker. Saga, gateway и BFF объясняются как варианты выбора, но не реализованы в backend.
+[Сравнительная таблица паттернов](docs/patterns.html) открывается как обычный HTML-файл или [на главной странице приложения](http://127.0.0.1:18080/). В ней есть поиск, фильтр «Только демо» и ссылки на [microservices.io](https://microservices.io/patterns/index.html) и документацию.
 
-## Быстрый старт
+## Где смотреть код
 
-Нужен запущенный Docker Desktop с Compose. Первая сборка требует доступ к Docker Registry и Maven Central; локальная Java для Compose не нужна.
+- **Idempotency-Key и запись Outbox** — [OrderService.create](src/main/java/org/example/demopatterns/service/OrderService.java). Здесь `@Retryable` разрешает гонку двух POST с одним ключом.
+- **Публикация Outbox** — [OutboxScheduler](src/main/java/org/example/demopatterns/scheduler/OutboxScheduler.java) выбирает режим, [OrderOutboxSender](src/main/java/org/example/demopatterns/service/OrderOutboxSender.java) отправляет пачку и чистит историю. Сравните `withSkipLocked` и `withShedLock`. Аннотация `@Lock` стоит в [OutboxRepository](src/main/java/org/example/demopatterns/repository/OutboxRepository.java).
+- **Transactional Inbox и ручной ACK** — [DeliveryService.handle](src/main/java/org/example/demopatterns/service/DeliveryService.java). После завершения транзакции БД слушатель вызывает `ack.acknowledge()`.
+- **Внешний HTTP** — [DeliveryClient.quote](src/main/java/org/example/demopatterns/client/DeliveryClient.java). Здесь стоят `@TimeLimiter`, `@Retry` и `@CircuitBreaker`. Их параметры заданы в [application.yml](src/main/resources/application.yml).
 
-Если база создана прежней версией стенда, сначала выполните одноразовое обновление outbox из раздела ниже. Новый volume получает колонку `payload` из `schema.sql` автоматически.
+## Запуск
 
-```sh
-docker compose up --build -d
-docker compose ps
-curl http://localhost:8080/actuator/health
-```
-
-Дождитесь `UP`, затем откройте `docs/live-demo.http` в IntelliJ IDEA и идите по номерам запросов. База сохраняется между запусками: сравнивайте **изменение** счётчиков, а не ожидайте нули. Перед живым показом `pending` в [`/api/demo/outbox`](http://localhost:8080/api/demo/outbox) должен быть равен нулю; прежние события нужно разобрать отдельно. Сценарий не очищает БД.
-
-Дополнительные экраны: [HTML-обзор](http://localhost:8080/), [Kafka UI](http://localhost:8081/), [Grafana](http://localhost:3008/), [Prometheus](http://localhost:9098/). Снаружи опубликованы только адреса на `127.0.0.1`.
-
-## Обновление существующей базы
-
-Outbox теперь хранит готовый JSON события. Для прежних volumes примените [миграцию](docker/postgres/upgrade-outbox-payload.sql) при остановленном приложении и отсутствии запущенных интеграционных тестов:
+Нужны JDK 25 и Docker Compose. На macOS можно выбрать JDK командой `export JAVA_HOME="$(/usr/libexec/java_home -v 25)"`. В корне проекта выполните
 
 ```sh
-docker compose stop app
-docker compose up -d postgres
-docker compose exec -T postgres psql -U demo -d patterns -v ON_ERROR_STOP=1 < docker/postgres/upgrade-outbox-payload.sql
-docker compose exec -T postgres psql -U demo -d patterns_test -v ON_ERROR_STOP=1 < docker/postgres/upgrade-outbox-payload.sql
-docker compose exec -T postgres psql -U demo -d patterns -v ON_ERROR_STOP=1 < docker/postgres/upgrade-outbox-lock.sql
-docker compose exec -T postgres psql -U demo -d patterns_test -v ON_ERROR_STOP=1 < docker/postgres/upgrade-outbox-lock.sql
-docker compose up --build -d
+docker compose up -d --wait
+./gradlew build
+java -jar build/libs/demo-patterns-0.0.1-SNAPSHOT.jar
 ```
 
-Скрипт выполняется транзакционно, допускает повторный запуск, не удаляет строки и не меняет уже сохранённый payload. Для старых записей восстанавливает прежний контракт v1 по `eventId` и `orderId`. Для пустой БД без outbox ничего не делает. Hibernate остаётся в `validate`: старую схему без миграции приложение не принимает. Это явный upgrade учебного стенда; в production его следует включить в версионированные миграции Flyway/Liquibase.
+Compose запускает PostgreSQL на порту 15433, Kafka на 19092, WireMock на 18089 и [мониторинг](#мониторинг-в-grafana). Приложение слушает 18080. Проверьте [health](http://127.0.0.1:18080/actuator/health). В IntelliJ IDEA вместо запуска JAR можно запустить `DemoPatternsApplication` из корня проекта.
 
-`upgrade-outbox-lock.sql` добавляет таблицу `ordering.shedlock`. Перед сменой стратегии остановите **все старые relay**: прежний построчный claim и новый job lock не координируются друг с другом. Неиспользуемые колонки прежнего claim в существующем volume оставлены для безопасного перехода; новый код их не читает и не меняет. Начальная схема новых БД их не создаёт.
+## Мониторинг в Grafana
 
-## Координация relay
+[Grafana](http://127.0.0.1:13000/) открывается без пароля с правами просмотра. Источники данных и три дашборда загружаются из `monitoring/grafana`. Сначала выполните запросы из [demo.http](docs/demo.http). Панели обновляются каждые 5 секунд и по умолчанию показывают последние 15 минут.
 
-Блокировка видна на `OutboxRelay.publish`: `@SchedulerLock(name = "outboxRelay", lockAtMostFor = "${demo.messaging.lock-at-most-for:3m}")`. `OutboxLockConfiguration` использует JDBC provider с таблицей `ordering.shedlock` и временем БД (`usingDbTime`). Один sender читает до 10 pending-записей, последовательно отправляет сохранённый payload, ждёт ACK и отмечает каждое подтверждённое сообщение. Другой sender пропускает занятый запуск; HTTP возвращает `published=0`. На relay нет DB-транзакции, чтение и отметка находятся в коротких транзакциях репозитория.
+| Дашборд | Что посмотреть |
+|---|---|
+| [Outbox и Inbox](http://127.0.0.1:13000/d/outbox) | После POST сравните публикации, полученные сообщения и доставки. При повторной публикации растёт счётчик дублей. Количество доставок в БД остаётся прежним. |
+| [HTTP и Retry](http://127.0.0.1:13000/d/resilience) | Для `flaky` один запрос даёт две попытки. В журнале видна пауза Retry. Для `slow` растёт счётчик таймаутов. |
+| [Circuit Breaker](http://127.0.0.1:13000/d/circuit-breaker) | После `local → flaky → down` проверьте долю ошибок и переход в OPEN. Следующий вызов отклоняется до HTTP. Через 15 с вызовите `local` дважды с паузой 6 с, чтобы увидеть HALF_OPEN на графике. |
 
-Для автоматического polling: `OUTBOX_POLLING_ENABLED=true docker compose up -d app`; интервал — 5 секунд после завершения запуска. Для ручного показа и smoke оставьте `false`. При обычном выходе или исключении ShedLock освобождается сразу. После падения JVM другой процесс ждёт истечения `lockAtMostFor` (3 минуты). Этот срок должен превышать длительность **всей пачки** с запасом: при batch-size=10 учтены send max.block=3s, ACK wait=7s и DB timeout=5s. При изменении batch/timeouts пересчитайте срок. Превышение срока из-за долгой паузы процесса допускает перекрытие отправителей; inbox остаётся обязательным. Ограничения описаны в [ShedLock](https://github.com/lukas-krecan/ShedLock).
+**Метрики.** [Prometheus](http://127.0.0.1:19090/targets) опрашивает `host.docker.internal:18080/actuator/prometheus`. Настройка рассчитана на Docker Desktop и запуск JAR на хосте. До старта JAR цель будет DOWN. На Linux с обычным Docker Engine нужен доступный из контейнера адрес хоста в [prometheus.yml](monitoring/prometheus.yml). Для второго процесса добавьте туда цель `host.docker.internal:18081` и перезапустите Prometheus. Данные об очереди и доставках общие для обоих процессов, их нельзя суммировать.
 
-Структура соответствует sender из `mm-oms`: scheduler/HTTP → sender с `@SchedulerLock` → репозиторий и Kafka publisher. Бизнес-сервис только записывает outbox; публикацию запускает отдельный вход вне бизнес-транзакции. Обоснование и источники — в [конспекте](docs/PATTERNS_EXPLAINED.md#почему-транзакции-устроены-так).
+**Логи и трассы.** Alloy читает `logs/patterns-mini/application-<порт>.log` и отправляет записи в Loki. В нижней панели раскройте строку с `trace_id` и нажмите **Open trace**. В Tempo можно увидеть попытки одного GET или отправку и приём сообщения Kafka. Поиск по `eventId` связывает повторные публикации, у которых разные трассы. В локальном демо приложение отправляет все трассы по OTLP на `127.0.0.1:14318`.
 
-## Что реализовано в стенде
+После сценариев заказа, тарифа и восстановления цепи выполните `node scripts/test-monitoring.mjs`, чтобы проверить запросы панелей и переходы из Loki в Tempo через API Grafana.
 
-- **Outbox/inbox:** заказ и готовый JSON события сохраняются одним commit. Relay отправляет сохранённый payload с ключом `orderId`; повтор не пересобирает событие текущим Java-кодом. До commit ошибка откатывает обе записи. Сбой после ACK оставляет outbox pending; повтор того же `eventId` не создаёт вторую доставку.
-- **HTTP:** два ответа 503 дают успех с третьей попытки; 400 не повторяется; открытый breaker отклоняет вызов без HTTP. Кейс разбирается по коду и проверяется тестами, но не добавляет кнопок в сценический `.http` файл.
+## 1. Создать заказ и повторить запрос
 
-Полный порядок ручных запросов и ожидаемые значения записаны в [LIVE_DEMO.md](docs/LIVE_DEMO.md). `DemoController` только принимает HTTP-запрос. `DemoSnapshotService` собирает учебный снимок в read-only транзакции с `REPEATABLE_READ`, чтобы SELECT не смешивали данные до и после commit consumer. Диагностика вынесена в пакет `demo`; бизнес-сервисы чужие таблицы не читают. `duplicateAttempts` — отдельная метрика JVM, она не входит в DB-снимок.
+В IntelliJ IDEA откройте [docs/demo.http](docs/demo.http) и запускайте запросы по одному. Первый сохранит `orderId` для запроса состояния. Чтобы повторить опыт с новым заказом, поменяйте `@key`.
 
-## Структура кода
-
-| Пакет | Ответственность |
-| --- | --- |
-| `ordering` | Создание заказа и неизменяемого payload в одной транзакции |
-| `outbox` | Хранение, проекции чтения, relay и `KafkaOutboxPublisher` |
-| `shipping` | Inbox claim и создание Shipment в одной транзакции |
-| `inventory` | HTTP-клиент, timeout, retry и breaker |
-| `messaging` | Контракт события и конфигурация Kafka |
-| `demo` | Один `DemoController` для заказов, состояния, relay и HTTP-сценария |
-| `observability` | Метрики outbox и record со счётчиками `StockMetrics` |
-| `shared` | Инъекция учебного отказа и HTTP-обработка ожидаемых ошибок |
-
-`OutboxRepository` возвращает `OutboxPublication` с payload для отправки и `OutboxEntry` для истории без payload. JPA entity не занимается преобразованием в DTO. `StockService.fetch()` выполняет GET под `@Retry(name = "stock")` и `@CircuitBreaker(name = "stock")`, как аннотационный клиент в `mm-core-bff`. Resilience4j Spring Boot 4 starter создаёт registry и аспекты; настройки находятся в `application.yml`. Явный порядок аспектов сохраняет `Retry(CircuitBreaker(HTTP))`: breaker учитывает физические попытки. `StockConfiguration` задаёт таймауты транспорта и метрики; `demo/StockDemoService` оформляет учебный ответ и reset. Ошибка зависимости не превращается в успешное наличие товара. HTTP-ответ содержит `success`, `result`, `state`, `elapsedMs`; попытки и повторы видны в Prometheus/Grafana, без передачи диагностического счётчика в метод клиента.
-
-## Проверка проекта
+Если предпочитаете curl, выполните во втором терминале
 
 ```sh
-# Локальная Java 25: форматирование, unit/HTTP, сборка и упаковка HTML
-./gradlew spotlessCheck test bootJar verifyTalkPackaging
-
-# Настоящие PostgreSQL и Kafka; тесты очищают только patterns_test
-docker compose --profile test run --build --rm tests
-
-# Статический HTML без кликабельных элементов; Node.js 20+, npm install не нужен
-node --test scripts/test-talk.mjs
-
-# Сценарии через curl (нужны curl и Python 3); Compose запущен, pending outbox пуст
-python3 scripts/smoke-api.py
+base=http://127.0.0.1:18080
+curl -i "$base/api/orders" -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: demo-1' -d '{"sku":"BOOK","quantity":2}'
 ```
 
-Интеграционные тесты отклоняют URL чужой БД до инициализации схемы, а перед `TRUNCATE` проверяют фактическое имя `patterns_test`. Не направляйте `TEST_DB_URL` на рабочую базу. `smoke-api.py` выполняет каждый HTTP-запрос процессом `curl`, печатает статус и JSON и проверяет ожидаемый результат. HTTP-попытки сверяются по изменению `demo_stock_attempts_total`: запускайте smoke без параллельных вызовов stock. Он создаёт один учебный заказ и возвращает stock-заглушку в исправное состояние; старые pending-события не публикует. При недоступном API проверка останавливается на первом GET и не считает последующие сценарии пройденными.
+Повторите команду. Оба ответа содержат статус 201 и один и тот же `orderId`. Если поменять `sku` или `quantity` и сохранить ключ, вернётся 409. Без ключа вернётся 400. В демо ключ уникален для всех заказов и хранится вместе с заказом.
 
-**Фактический статус 17 ноября 2026 после перехода stock на аннотации:** `spotlessCheck test bootJar verifyTalkPackaging` прошли локально на Java 25 и в Docker. Все 30 unit/HTTP-тестов и 11 интеграционных тестов прошли. Девять stock-тестов используют реальные Spring proxy, YAML-настройки и HTTP-сервер: проверены порядок аспектов, retry 503/ошибок соединения, read timeout, отсутствие retry для 400 и OPEN, успешные/неуспешные HALF_OPEN-пробы и проброс программных ошибок. Тесты ShedLock подтверждают конкуренцию, истечение lock, освобождение при исключении и отсутствие DB-транзакции вокруг Kafka send. `LockAssert` удалён по запросу; вызовы sender по-прежнему должны проходить через Spring proxy. Интеграционные тесты очищают только `patterns_test`.
+[OrderService](src/main/java/org/example/demopatterns/service/OrderService.java) сохраняет заказ и событие в одной транзакции. Если два запроса одновременно пытаются вставить один ключ, PostgreSQL отклоняет вторую вставку. После отката Spring один раз повторяет вызов в новой транзакции. Теперь сервис читает сохранённый заказ и сравнивает его с запросом.
 
-Приложение перезапущено в Compose, health — `UP`. Все curl-сценарии прошли, включая метрики физических попыток, rollback заказа, ACK/crash/redelivery и дедупликацию inbox. Smoke добавил один учебный заказ; pending остался нулевым, stock восстановлен. Три структурных HTML-теста прошли; страница из работающего приложения побайтово совпала с `docs/index.html`. Логи, XML и ответы curl: `build/verification/circuitbreaker-review/`. Визуальная проверка HTML не подтверждена: встроенный браузер недоступен, а локальный headless Chrome вернул пустой кадр с ошибками GPU.
+Вставьте полученный UUID вместо `ORDER_ID` и посмотрите состояние
 
-Ранее отдельно проверены два JVM-процесса, `SIGKILL` владельца ShedLock и автоматический polling: результаты в `build/verification/shedlock-review/`. После текущего изменения повторно выполнены интеграционные проверки блокировки и curl, отдельный двухпроцессный прогон не повторялся.
+```sh
+curl "$base/api/orders/ORDER_ID"
+```
 
-## Границы реализации
+Поле `published` показывает, что приложение сохранило подтверждение Kafka. Поле `delivered` показывает, что создана запись доставки. Эти изменения фиксируются независимо. Для каждого нового опыта используйте **новый ключ**.
 
-Интеграционный тест подтвердил переход из pending в опубликованную историю и совместимость обеих проекций с PostgreSQL.
+## 2. Сравнить два режима Outbox
 
-- Создание Order и Outbox использует явный `EntityManager.persist` в одном `@Transactional`: назначенный UUID не приводит к неявному `merge`. Payload фиксируется в этой же транзакции. Sender под ShedLock отправляет Kafka вне DB-транзакции; подтверждённая публикация отмечается отдельным методом репозитория. Сбой между ACK и отметкой публикации допускает повтор; сквозного exactly-once между Kafka и PostgreSQL нет.
-- Inbox фиксирует уникальный `eventId` и Shipment в одной транзакции. Если эффект падает, receipt тоже откатывается.
-- ShedLock координирует один активный sender через PostgreSQL. Общей гарантии порядка после сбоев нет; при истечении lockAtMostFor допустима повторная отправка.
-- Listener бесконечно повторяет исключения обработки для учебного показа, включая стандартные fatal exceptions Spring Kafka. Эта настройка предотвращает их пропуск стандартным logging recoverer, но блокирует partition; JVM `Error` и остановку процесса она не обрабатывает. В production нужны ограниченная политика, DLT и процедура восстановления.
-- Timeout не доказывает, что удалённый side effect не произошёл. Платежу нужны стабильный ключ и проверка исхода. Demo endpoints с инъекцией отказов предназначены только для локального стенда.
+По умолчанию выбран `skip-locked`. Запустите второй экземпляр после старта первого
 
-Код: `src/main/java/org/example/demopatterns/ordering/`, `outbox/`, `shipping/`, `messaging/`, `inventory/`. `docs/index.html` — единственная HTML-страница; Gradle копирует её в static resources приложения.
+```sh
+java -jar build/libs/demo-patterns-0.0.1-SNAPSHOT.jar --server.port=18081
+```
+
+Оба режима выбирают до 500 событий за запуск, начиная с самых старых. Для наглядности запустите оба процесса с `--app.outbox.batch-size=2` и быстро создайте несколько заказов с разными ключами. Сравните `Kafka ACK` и `eventId` в двух журналах.
+
+- **Блокировка строк.** В [OutboxRepository](src/main/java/org/example/demopatterns/repository/OutboxRepository.java) Spring Data строит запрос по имени метода. Сочетание `@Lock(PESSIMISTIC_WRITE)` и подсказки Hibernate `-2` даёт на PostgreSQL 17 `FOR NO KEY UPDATE … SKIP LOCKED`. Чтобы увидеть SQL, добавьте `--logging.level.org.hibernate.SQL=DEBUG`. Отправитель держит блокировки всей пачки до сохранения результатов. Второй экземпляр может взять другие строки. При откате или разрыве соединения PostgreSQL освобождает строки. Во время ожидания Kafka занято соединение с БД.
+- **Блокировка задачи.** Остановите оба приложения и запустите их с `--app.outbox.strategy=shedlock`. Добавьте второму `--server.port=18081`. Метод с `@SchedulerLock` использует [JPA-провайдер](src/main/java/org/example/demopatterns/config/MessagingConfig.java) и одну строку `shedlock`. Транзакция захвата завершается до отправки. Пока задача занята, другие запуски пропускаются. Для наблюдения включите `--logging.level.net.javacrumbs.shedlock=DEBUG`. Если выполнение длится дольше 15 с, другой процесс может получить блокировку. `@Version` защитит запись от устаревшего обновления, но оба процесса могут отправить событие. Часы экземпляров должны быть синхронизированы.
+
+Не смешивайте режимы на одной очереди. Планировщик вызывает отправитель через отдельный Spring-бин, чтобы сработали `@Transactional` или `@SchedulerLock`.
+
+### Что происходит с пачкой
+
+1. `sendBatch` запускает отправки через `KafkaTemplate.send`. Каждая возвращает `CompletableFuture`. В `handle` сохраняем результат каждой отправки отдельно.
+2. `CompletableFuture.allOf(...).join()` ждёт окончания всех начатых отправок. Поток планировщика проставляет `publishedAt` только подтверждённым событиям и вызывает `saveAll`. Неудачные остаются в очереди. Если связь оборвалась после ACK до коммита, возможна повторная отправка с тем же `eventId`.
+3. [OutboxMetrics](src/main/java/org/example/demopatterns/service/OutboxMetrics.java) обрабатывает `OutboxCompletedEvent` после сохранения пачки. На каждом экземпляре можно проверить число сохранённых подтверждений через `curl -s "$base/actuator/prometheus" | grep '^outbox_published_total'`.
+
+Раз в минуту `cleanOrderOutbox` под отдельной блокировкой `outbox-clean` удаляет до 500 записей, подтверждённых более трёх дней назад. Срок отсчитывается от `published_at`. Неподтверждённые записи остаются в очереди. Идентификатор события хранится также в заказе, поэтому GET заказа и повтор POST работают после очистки. Размер пачки, паузы и срок хранения задаются в [app.outbox](src/main/resources/application.yml).
+
+<details>
+<summary>Опыт с истечением блокировки ShedLock</summary>
+
+Запустите два процесса в режиме `shedlock` с отладочным журналом. Дождитесь доставки заказа с ключом `demo-1`. Только в локальной демобазе выполните команду ниже. Она задержит доступ к таблице Outbox на 19 с и вернёт одно событие в очередь.
+
+```sh
+docker compose exec -T postgres psql -U demo -d patterns -c \
+  "BEGIN;
+   LOCK TABLE outbox_events IN ACCESS EXCLUSIVE MODE;
+   UPDATE outbox_events SET published_at = NULL, version = version + 1
+   WHERE order_id = (SELECT id FROM orders WHERE idempotency_key = 'demo-1');
+   SELECT pg_sleep(19);
+   COMMIT;"
+```
+
+Сначала второй процесс пишет `Not executing 'outbox'. It's locked.`. Через 15 с он получает блокировку, пока первый ещё ждёт доступа к таблице. После снятия блокировки таблицы возможны два `Kafka ACK` с одним `eventId` и ошибка оптимистической блокировки при сохранении второй отметки. В таблице `deliveries` останется одна доставка.
+
+</details>
+
+## 3. Остановить Kafka и повторить доставку
+
+Выполните `docker compose stop kafka`, создайте заказ с новым ключом и запросите состояние. Заказ уже сохранён, `published` и `delivered` пока ложны. Выполните `docker compose start kafka` и дождитесь повторной попытки. После восстановления брокера оба поля станут `true`.
+
+Чтобы воспроизвести дубль, в **локальной демобазе** верните в очередь одно уже обработанное событие
+
+```sh
+docker compose exec -T postgres psql -U demo -d patterns -c \
+  "UPDATE outbox_events SET published_at = NULL, version = version + 1
+   WHERE published_at IS NOT NULL AND order_id =
+     (SELECT id FROM orders WHERE idempotency_key = 'demo-1');"
+```
+
+В журнале появится `Inbox duplicate`. В [DeliveryService](src/main/java/org/example/demopatterns/service/DeliveryService.java) `TransactionTemplate` объединяет проверку пары `(consumer, eventId)`, запись Inbox и создание доставки в одну транзакцию. Для дубля новая доставка не создаётся.
+
+Слушатель вызывает `ack.acknowledge()` один раз после `try/catch`. В режиме `MANUAL_IMMEDIATE` смещение фиксируется сразу в потоке слушателя. Подтверждаются и успешная обработка, и дубль, и перехваченная ошибка.
+
+**При откате БД доставка может остаться несозданной.** Обе записи откатываются, а в журнале появляется `Skipping failed OrderCreated` с группой, `orderId` и `eventId`. После успешного ACK автоматического повтора нет. Чтобы восстановить доставку, устраните причину ошибки и повторно опубликуйте событие из Outbox командой выше, пока запись ещё хранится. Проверьте итог
+
+```sh
+docker compose exec -T postgres psql -U demo -d patterns -c \
+  "SELECT o.idempotency_key, o.event_id, e.published_at, i.received_at, d.created_at
+   FROM orders o LEFT JOIN outbox_events e ON e.event_id = o.event_id
+   LEFT JOIN inbox_events i ON i.event_id = o.event_id
+   LEFT JOIN deliveries d ON d.order_id = o.id;"
+```
+
+## 4. Вызвать внешний сервис
+
+Запустите опыт на свежем экземпляре. Вызовы идут в порядке `@TimeLimiter → @Retry → @CircuitBreaker → GET`. Порядок задают три настройки `aspect-order` в [application.yml](src/main/resources/application.yml). Поэтому в 7 секунд входят и запросы, и паузы между ними, а Circuit Breaker учитывает каждую сетевую попытку.
+
+```sh
+curl -i "$base/api/delivery/quotes/local"
+curl -i "$base/api/delivery/quotes/flaky"
+curl "$base/actuator/retryevents/delivery"
+curl -i "$base/api/delivery/quotes/down"
+curl "$base/actuator/circuitbreakers"
+curl -i "$base/api/delivery/quotes/local"
+```
+
+- `local` возвращает 250 RUB. Для `flaky` WireMock сначала отдаёт 503, затем 200 и 300 RUB. В [истории повторов](http://127.0.0.1:18080/actuator/retryevents/delivery) появятся `RETRY` и `SUCCESS`.
+- `down` всегда отдаёт 503. После трёх попыток приложение вернёт 502. Паузы составляют 500 мс и 1 с с разбросом ±30%. Повторяются сетевые ошибки и ответы 502, 503, 504. Неизвестная зона даёт 404 без повторов.
+- Circuit Breaker следит за последними 10 попытками и начинает оценивать долю ошибок с шестой. В этом опыте 4 из 6 попыток завершились ошибкой. Это больше порога 50%, поэтому цепь переходит в `OPEN`. Следующий `local` в течение 15 с вернёт 503 без обращения к WireMock.
+- Через 15 с вызовите `local` дважды. Проверьте [историю переходов](http://127.0.0.1:18080/actuator/circuitbreakerevents/delivery/STATE_TRANSITION) через `HALF_OPEN` в `CLOSED`. Каждый экземпляр хранит своё состояние.
+- В закрытом состоянии вызовите `curl -i "$base/api/delivery/quotes/slow"`. WireMock ждёт 4 с. На подключение отведено 500 мс, на ответ 2 с. Через 7 с клиент получит 504, а в [истории таймаутов](http://127.0.0.1:18080/actuator/timelimiterevents/delivery/TIMEOUT) появится `TIMEOUT`. Уже начатый HTTP-запрос может завершиться позже.
+
+Для сверки числа реальных обращений откройте [журнал WireMock](http://127.0.0.1:18089/__admin/requests). Разность соседних `loggedDate` для `/quotes/down` показывает интервалы между попытками в миллисекундах.
+
+## Проверка в GitHub Actions
+
+[Verify demo](.github/workflows/verify.yml) собирает JAR один раз и по очереди запускает его с `skip-locked` и `shedlock`. Для каждого режима проверяет главную страницу, повтор заказа с одним ключом, публикацию в Kafka и создание доставки. Для внешнего GET проверяет события `RETRY` и `SUCCESS`, открытие цепи и отказ с кодом 503 в состоянии `OPEN`. Конкуренцию двух экземпляров можно воспроизвести вручную по шагам выше.
+
+## Остановка
+
+Завершите приложения через Ctrl+C и выполните `docker compose down`. В томах останутся PostgreSQL, Kafka и данные Prometheus за последние двое суток. История Loki и Tempo хранится в контейнерах и удаляется вместе с ними. Файлы журналов остаются в `logs/patterns-mini/`. Схема создаётся из [init.sql](src/main/resources/db/init.sql) и проверяется Hibernate. В демо один заказ создаёт одно событие. История Inbox хранится без очистки.

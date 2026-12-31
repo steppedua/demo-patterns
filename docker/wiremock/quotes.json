@@ -1,0 +1,77 @@
+{
+  "mappings": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "/quotes/local"
+      },
+      "response": {
+        "status": 200,
+        "jsonBody": {
+          "price": 250,
+          "currency": "RUB"
+        },
+        "headers": {
+          "Content-Type": "application/json"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "/quotes/slow"
+      },
+      "response": {
+        "status": 200,
+        "fixedDelayMilliseconds": 4000,
+        "jsonBody": {
+          "price": 350,
+          "currency": "RUB"
+        },
+        "headers": {
+          "Content-Type": "application/json"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "/quotes/down"
+      },
+      "response": {
+        "status": 503
+      }
+    },
+    {
+      "scenarioName": "transient",
+      "requiredScenarioState": "Started",
+      "newScenarioState": "recovered",
+      "request": {
+        "method": "GET",
+        "url": "/quotes/flaky"
+      },
+      "response": {
+        "status": 503
+      }
+    },
+    {
+      "scenarioName": "transient",
+      "requiredScenarioState": "recovered",
+      "newScenarioState": "Started",
+      "request": {
+        "method": "GET",
+        "url": "/quotes/flaky"
+      },
+      "response": {
+        "status": 200,
+        "jsonBody": {
+          "price": 300,
+          "currency": "RUB"
+        },
+        "headers": {
+          "Content-Type": "application/json"
+        }
+      }
+    }
+  ]
+}

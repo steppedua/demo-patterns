@@ -1,153 +1,152 @@
+server:
+  address: 127.0.0.1
+  port: 18080
+
 spring:
-  application:
-    name: demo-patterns
+  application.name: patterns-mini
+  # Сохраняем контекст трассы при передаче вызова тарифа в другой поток.
+  task.execution.propagate-context: true
+  # Ошибки REST API возвращаем в формате ProblemDetail.
+  mvc.problemdetails.enabled: true
+
+  # Лимиты одной попытки RestClient. Общий лимит с повторами задаёт TimeLimiter ниже.
+  http.clients:
+    imperative.factory: jdk
+    connect-timeout: 500ms
+    read-timeout: 2s
+
   datasource:
-    url: ${DB_URL:jdbc:postgresql://localhost:5432/patterns}
+    url: jdbc:postgresql://127.0.0.1:15433/patterns
     username: demo
     password: demo
-    hikari:
-      maximum-pool-size: 8
   jpa:
+    # Работа с БД заканчивается в сервисе до сериализации HTTP-ответа.
     open-in-view: false
-    hibernate:
-      ddl-auto: validate
-  sql:
-    init:
-      mode: always
+    # Схему создаёт init.sql, Hibernate сверяет её с сущностями при запуске.
+    hibernate.ddl-auto: validate
+  sql.init:
+    mode: always
+    schema-locations: classpath:db/init.sql
+
   kafka:
-    bootstrap-servers: ${KAFKA_BOOTSTRAP:localhost:9092}
+    bootstrap-servers: 127.0.0.1:19092
+    # KafkaTemplate передаёт контекст через заголовки, слушатель продолжает трассу.
+    template.observation-enabled: true
+    listener.observation-enabled: true
     producer:
+      # Outbox отмечает отправку после подтверждения всех синхронных реплик. В демо реплика одна.
+      acks: all
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
       value-serializer: org.apache.kafka.common.serialization.StringSerializer
-      acks: all
       properties:
-        enable.idempotence: true
+        # Сколько send() ждёт метаданные топика или место в буфере.
+        max.block.ms: 2000
+        # Ожидание ответа на один запрос к брокеру.
+        request.timeout.ms: 3000
+        # Лимит доставки записи с учётом внутренних повторов Kafka после возврата из send().
         delivery.timeout.ms: 5000
-        request.timeout.ms: 2000
-        max.block.ms: 3000
     consumer:
-      group-id: ${DEMO_GROUP:shipping-demo}
-      auto-offset-reset: earliest
+      # Имя группы вместе с eventId образует уникальный ключ Inbox.
+      group-id: delivery
       enable-auto-commit: false
+      # Если сохранённого смещения нет, читаем с первого доступного сообщения.
+      auto-offset-reset: earliest
       key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
-      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
-    listener:
-      ack-mode: record
-      observation-enabled: true
-    template:
-      observation-enabled: true
-management:
-  endpoints:
-    web:
-      exposure:
-        include: health,prometheus
-  tracing:
-    sampling:
-      probability: 1.0
-  opentelemetry:
-    tracing:
-      export:
-        otlp:
-          endpoint: ${OTLP_ENDPOINT:http://localhost:4318/v1/traces}
-  metrics:
-    distribution:
-      percentiles-histogram:
-        http.server.requests: true
-        http.client.requests: true
-    tags:
-      application: demo-patterns
-logging:
-  file:
-    name: logs/application.log
-  pattern:
-    file: '%d{yyyy-MM-dd HH:mm:ss.SSS} level=%p trace_id=%X{traceId:-} span_id=%X{spanId:-} logger=%logger{36} %msg%n'
-demo:
-  messaging:
-    topic: ${DEMO_TOPIC:orders.created}
-    batch-size: 10
-    publish-timeout: 7s
-    lock-at-most-for: 3m
-    polling-enabled: ${OUTBOX_POLLING_ENABLED:false}
-    poll-delay: 5s
-  stock:
-    # Адрес зависимости; по умолчанию HTTP-заглушка в том же приложении.
-    base-url: ${STOCK_URL:http://localhost:8080}
-    # Таймаут установления нового соединения; существующее соединение переиспользуется.
-    connect-timeout: 200ms
-    # Таймаут ожидания HTTP-ответа на отдельной попытке, заданный в StockConfiguration.
-    # Общего deadline для всех попыток и пауз нет: его нужно согласовать с бюджетом запроса.
-    read-timeout: 400ms
+      value-deserializer: org.springframework.kafka.support.serializer.ErrorHandlingDeserializer
+      properties:
+        # В топике один тип события. Класс берём из настроек, заголовки с типом игнорируем.
+        "[spring.deserializer.value.delegate.class]": org.springframework.kafka.support.serializer.JacksonJsonDeserializer
+        "[spring.json.value.default.type]": org.example.demopatterns.dto.OrderCreated
+        "[spring.json.trusted.packages]": org.example.demopatterns.dto
+        "[spring.json.use.type.headers]": false
+    # DeliveryService подтверждает успех, дубль и ошибку после отката БД.
+    # При ошибке доставка не создаётся. После успешного ACK автоматического повтора не будет.
+    # В потоке слушателя MANUAL_IMMEDIATE сразу фиксирует смещение в Kafka.
+    listener.ack-mode: manual_immediate
 
-# Небольшие значения выбраны для живого показа. В production пороги и окно
-# подбираются по трафику одного экземпляра приложения, SLO и контракту зависимости.
-# Состояние breaker локально для JVM; он не ограничивает параллелизм HTTP-вызовов.
+app:
+  outbox:
+    # skip-locked блокирует строку через @Lock, shedlock блокирует задачу целиком.
+    # Для одной очереди все экземпляры должны использовать один режим.
+    strategy: skip-locked
+    # За один запуск отправляем не больше 500 событий. Пауза начинается после обработки пачки.
+    batch-size: 500
+    delay: 500ms
+    # Только для ShedLock. После истечения срока второй экземпляр может запустить ту же задачу.
+    lease: 15s
+    # Раз в минуту удаляем одну пачку событий, подтверждённых Kafka больше трёх дней назад.
+    clean-delay: 1m
+    ttl: 3d
+    topic: orders.created.v1
+  # WireMock имитирует сервис тарифов. Для проверки повторов выберите зону flaky или down.
+  delivery.url: http://127.0.0.1:18089
+
 resilience4j:
-  retry:
-    # Меньший order — внешний аспект: Retry(CircuitBreaker(HTTP)).
-    # Каждая повторная попытка заново получает разрешение breaker.
-    # Порядок строк @Retry/@CircuitBreaker не задаёт порядок выполнения;
-    # аннотации работают при вызове через Spring proxy, а не через this/new.
-    retry-aspect-order: 1
-    instances:
-      # Имя совпадает с @Retry(name = "stock") в StockService.
-      stock:
-        # Всего три попытки: первый вызов + максимум два повтора.
-        max-attempts: 3
-        # Базовая пауза после первой ошибки; перед исходным вызовом паузы нет.
-        wait-duration: 80ms
-        # Увеличивать базовую паузу между следующими повторами.
-        enable-exponential-backoff: true
-        # Множитель 2: базовые паузы 80, 160, 320... ms.
-        # При max-attempts=3 используются только первые две паузы.
-        exponential-backoff-multiplier: 2
-        # Jitter разносит повторы разных клиентов во времени.
-        enable-randomized-wait: true
-        # Разброс ±50%: фактические паузы примерно 40–120 и 80–240 ms.
-        randomized-wait-factor: 0.5
-        # Учебная политика: повторяем ошибки транспорта/таймауты и все HTTP 5xx.
-        # В production список уточняют по контракту: среди них бывают постоянные ошибки.
-        # HTTP 4xx и CallNotPermittedException (отказ breaker) сюда не входят и не повторяются.
-        # GET stock безопасен для повторов; запись требует отдельной гарантии идемпотентности.
-        retry-exceptions:
-          # Обёртка ошибок HTTP-транспорта; не каждая её причина является временной.
-          - org.springframework.web.client.ResourceAccessException
-          # Все HTTP 5xx, включая подклассы для конкретных статусов.
-          - org.springframework.web.client.HttpServerErrorException
-  circuitbreaker:
-    # Внутренний аспект: статистика физических попыток, а не итогов Retry.
-    # При обратном порядке 503 → 503 → 200 будет одним успешным вызовом для breaker.
-    circuit-breaker-aspect-order: 2
-    instances:
-      # Имя совпадает с @CircuitBreaker(name = "stock") и обращениями к registry.
-      stock:
-        # COUNT_BASED — последние N завершённых учитываемых вызовов.
-        # Альтернатива TIME_BASED — окно за последние N секунд.
-        sliding-window-type: COUNT_BASED
-        # Здесь N=4 вызова. Для TIME_BASED это означало бы 4 секунды.
-        sliding-window-size: 4
-        # До четырёх учитываемых результатов процент ошибок не открывает breaker.
-        # В COUNT_BASED минимум не должен превышать размер окна.
-        minimum-number-of-calls: 4
-        # OPEN при доле ошибок >=50%: достаточно двух ошибок из четырёх.
-        failure-rate-threshold: 50
-        # В OPEN новые попытки отклоняются без HTTP. Через 5s можно начать пробы.
-        # automatic-transition-from-open-to-half-open-enabled по умолчанию false:
-        # переход в HALF_OPEN инициирует следующий вызов, а не фоновый опрос stock.
-        wait-duration-in-open-state: 5s
-        # Две проверочные попытки в HALF_OPEN. При пороге 50% для CLOSED нужны обе успешные.
-        # Один вызов с retry может использовать обе пробы; сверх лимита вызовы отклоняются.
-        permitted-number-of-calls-in-half-open-state: 2
-        # Если проверка не завершилась за 5s, вернуть OPEN (стандартное поведение).
-        # Ограничивает время состояния HALF_OPEN, но не отменяет текущие HTTP-запросы.
-        max-wait-duration-in-half-open-state: 5s
-        # Какие исключения считать ошибками зависимости в статистике breaker.
-        # Это отдельное решение от retry: учитывать ошибку можно и без её повтора.
-        # При явном списке прочие исключения считаются успехом для статистики,
-        # если не исключены через ignore-exceptions; вызывающий код всё равно получает исключение.
-        record-exceptions:
-          - org.springframework.web.client.ResourceAccessException
-          - org.springframework.web.client.HttpServerErrorException
-        # Полностью исключить из статистики: не увеличивать ни успехи, ни ошибки.
-        # Здесь исключены все HTTP 4xx; политику для 429/Retry-After в production выбирают отдельно.
-        ignore-exceptions:
-          - org.springframework.web.client.HttpClientErrorException
+  # Повторы после backoff должны попадать в ту же трассу Tempo, что и первый GET.
+  scheduled.executor:
+    core-pool-size: 2
+    context-propagators:
+      - org.example.demopatterns.config.RetryTraceContext
+
+  # Порядок выполнения в DeliveryClient.quote задают числа ниже. Меньшее число срабатывает первым.
+  # TimeLimiter → Retry → Circuit Breaker → HTTP.
+  timelimiter.time-limiter-aspect-order: 1
+  retry.retry-aspect-order: 2
+  circuitbreaker.circuit-breaker-aspect-order: 3
+
+  timelimiter.instances.delivery:
+    # Общий лимит ожидания включает все HTTP-попытки и паузы между ними.
+    timeout-duration: 7s
+
+  retry.instances.delivery:
+    # Retry. Один исходный GET и максимум два повтора.
+    max-attempts: 3
+
+    # Exponential backoff. Базовые паузы перед второй и третьей попытками — 500 и 1000 мс.
+    wait-duration: 500ms
+    enable-exponential-backoff: true
+    exponential-backoff-multiplier: 2
+
+    # Jitter. Случайный разброс ±30% снижает вероятность одновременных повторов у разных клиентов.
+    # Перед второй попыткой ждём 350–650 мс, перед третьей — 700–1300 мс.
+    # В WireMock интервал может быть больше из-за обработки ответа и запуска повтора.
+    enable-randomized-wait: true
+    randomized-wait-factor: 0.3
+
+    # Повторяем сетевые ошибки и HTTP 502, 503, 504. Отказ открытого Circuit Breaker не повторяем.
+    retry-exceptions:
+      - org.springframework.web.client.ResourceAccessException
+      - org.springframework.web.client.HttpServerErrorException$BadGateway
+      - org.springframework.web.client.HttpServerErrorException$ServiceUnavailable
+      - org.springframework.web.client.HttpServerErrorException$GatewayTimeout
+
+  circuitbreaker.instances.delivery:
+    # CLOSED. Считаем каждую попытку, включая повторы. Окно охватывает последние 10 вызовов.
+    sliding-window-size: 10
+    # Начиная с 6 вызовов открываем цепь, если доля ошибок достигла 50%.
+    minimum-number-of-calls: 6
+    failure-rate-threshold: 50
+    # OPEN. В течение 15 с отклоняем вызовы без обращения к сервису тарифов.
+    wait-duration-in-open-state: 15s
+    # HALF_OPEN. После паузы разрешаем две пробы. Обе успешны — закрываем цепь.
+    permitted-number-of-calls-in-half-open-state: 2
+    # Ответы 4xx исключаем из статистики доступности сервиса.
+    ignore-exceptions:
+      - org.springframework.web.client.HttpClientErrorException
+
+management:
+  # Prometheus забирает метрики каждые 5 с. В Tempo отправляем только трассы.
+  otlp.metrics.export.enabled: false
+  metrics.distribution.percentiles-histogram.http.server.requests: true
+  # В локальном демо сохраняем каждую трассу, чтобы её можно было открыть из Loki.
+  tracing.sampling.probability: 1.0
+  opentelemetry.tracing.export.otlp.endpoint: http://127.0.0.1:14318/v1/traces
+  # История повторов для тарифа доступна по /actuator/retryevents/delivery.
+  endpoints.web.exposure.include: health,prometheus,circuitbreakers,circuitbreakerevents,retryevents,timelimiterevents
+
+logging:
+  level.org.apache.kafka: WARN
+  # Alloy читает отдельный файл каждого локального экземпляра. Grafana распознаёт trace_id.
+  file.name: logs/patterns-mini/application-${server.port}.log
+  pattern.correlation: "[trace_id=%X{traceId:-} span_id=%X{spanId:-}] "
+  logback.rollingpolicy.max-history: 2

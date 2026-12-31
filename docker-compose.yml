@@ -1,126 +1,114 @@
-name: demo-patterns
+name: patterns-mini
 services:
   postgres:
-    image: postgres:17.5
-    restart: unless-stopped
-    ports: ["127.0.0.1:5432:5432"]
+    image: postgres:17.12
     environment:
+      POSTGRES_DB: patterns
       POSTGRES_USER: demo
       POSTGRES_PASSWORD: demo
-      POSTGRES_DB: patterns
+    ports:
+      - "127.0.0.1:15433:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
-      - ./docker/postgres/init.sql:/docker-entrypoint-initdb.d/10-test-db.sql:ro
     healthcheck:
-      test: [CMD-SHELL, "pg_isready -U demo -d patterns"]
-      interval: 3s
+      test: ["CMD", "pg_isready", "-U", "demo", "-d", "patterns"]
+      interval: 2s
       timeout: 3s
-      retries: 30
+      retries: 20
+
   kafka:
-    image: apache/kafka:4.1.0
-    restart: unless-stopped
-    user: "0:0"
-    entrypoint:
-      - /bin/sh
-      - -ec
-      - |
-        chown 1000:1000 /tmp/kraft-combined-logs
-        exec su -s /bin/sh appuser -c 'exec /__cacert_entrypoint.sh /etc/kafka/docker/run'
+    image: apache/kafka:4.2.2
+    ports:
+      - "127.0.0.1:19092:19092"
     environment:
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller
-      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_LISTENERS: INTERNAL://:9092,EXTERNAL://:19092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:9092,EXTERNAL://127.0.0.1:19092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
-      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
       KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
-      KAFKA_LOG_DIRS: /tmp/kraft-combined-logs
-      KAFKA_HEAP_OPTS: -Xms256m -Xmx512m
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
     volumes:
-      - kafkadata:/tmp/kraft-combined-logs
+      - kafka-data:/var/lib/kafka/data
     healthcheck:
-      test: [CMD-SHELL, "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list >/dev/null 2>&1"]
+      test: ["CMD", "/opt/kafka/bin/kafka-topics.sh", "--bootstrap-server", "kafka:9092", "--list"]
       interval: 5s
-      timeout: 10s
-      retries: 30
-  kafka-ui:
-    image: provectuslabs/kafka-ui:v0.7.2
-    restart: unless-stopped
-    environment:
-      KAFKA_CLUSTERS_0_NAME: demo-patterns
-      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
-    ports: ["127.0.0.1:8081:8080"]
-    depends_on:
-      kafka: {condition: service_healthy}
-  app:
-    build: .
-    restart: unless-stopped
-    environment: &app-env
-      DB_URL: jdbc:postgresql://postgres:5432/patterns
-      KAFKA_BOOTSTRAP: kafka:9092
-      OTLP_ENDPOINT: http://tempo:4318/v1/traces
-      # Metrics are scraped by Prometheus; Tempo receives traces only.
-      MANAGEMENT_OTLP_METRICS_EXPORT_ENABLED: "false"
-      OUTBOX_POLLING_ENABLED: ${OUTBOX_POLLING_ENABLED:-false}
-    ports: ["127.0.0.1:8080:8080"]
-    volumes: ["applogs:/app/logs"]
-    depends_on:
-      postgres: {condition: service_healthy}
-      kafka: {condition: service_healthy}
-      tempo: {condition: service_started}
-  tests:
-    profiles: [test]
-    build: {context: ., target: tests}
-    environment:
-      <<: *app-env
-      TEST_DB_URL: jdbc:postgresql://postgres:5432/patterns_test
-    depends_on:
-      postgres: {condition: service_healthy}
-      kafka: {condition: service_healthy}
+      timeout: 8s
+      retries: 12
+
+  wiremock:
+    image: wiremock/wiremock:3.13.1
+    ports:
+      - "127.0.0.1:18089:8080"
+    volumes:
+      - ./docker/wiremock:/home/wiremock/mappings:ro
+
   prometheus:
-    image: prom/prometheus:v3.1.0
-    restart: unless-stopped
-    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.retention.time=2d"]
-    volumes: ["./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro"]
-    ports: ["127.0.0.1:9098:9090"]
+    image: prom/prometheus:v3.16.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=2d
+      - --enable-feature=exemplar-storage
+    ports:
+      - "127.0.0.1:19090:9090"
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9090/-/ready"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
   loki:
     image: grafana/loki:3.4.2
-    restart: unless-stopped
     command: ["-config.file=/etc/loki/config.yml"]
-    volumes: ["./monitoring/loki.yml:/etc/loki/config.yml:ro"]
+    volumes:
+      - ./monitoring/loki.yml:/etc/loki/config.yml:ro
+
   alloy:
     image: grafana/alloy:v1.8.3
-    restart: unless-stopped
     command: ["run", "/etc/alloy/config.alloy", "--storage.path=/var/lib/alloy"]
     volumes:
       - ./monitoring/config.alloy:/etc/alloy/config.alloy:ro
-      - applogs:/var/log/app:ro
-      - alloydata:/var/lib/alloy
+      - ./logs/patterns-mini:/var/log/app:ro
     depends_on: [loki]
+
   tempo:
     image: grafana/tempo:2.7.2
-    restart: unless-stopped
     command: ["-config.file=/etc/tempo/config.yml"]
-    volumes: ["./monitoring/tempo.yml:/etc/tempo/config.yml:ro"]
+    ports:
+      - "127.0.0.1:14318:4318"
+    volumes:
+      - ./monitoring/tempo.yml:/etc/tempo/config.yml:ro
+
   grafana:
-    image: grafana/grafana:11.6.1
-    restart: unless-stopped
+    image: grafana/grafana:12.4.16
     environment:
       GF_AUTH_ANONYMOUS_ENABLED: "true"
       GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
       GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_AUTH_BASIC_ENABLED: "false"
       GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/resilience.json
+    ports:
+      - "127.0.0.1:13000:3000"
     volumes:
       - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
-    ports: ["127.0.0.1:3008:3000"]
     depends_on: [prometheus, loki, tempo]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/health"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
 volumes:
   pgdata:
-  kafkadata:
-  applogs:
-  alloydata:
+  kafka-data:
+  prometheus-data:

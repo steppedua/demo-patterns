@@ -8,6 +8,7 @@ datasources:
     isDefault: true
     jsonData:
       httpMethod: POST
+      timeInterval: 5s
       exemplarTraceIdDestinations:
         - name: trace_id
           datasourceUid: tempo
@@ -34,6 +35,6 @@ datasources:
         spanStartTimeShift: '-1m'
         spanEndTimeShift: '1m'
         customQuery: true
-        query: '{service_name="demo-patterns"} |= "$${__trace.traceId}"'
+        query: '{service_name="patterns-mini"} |= "$${__trace.traceId}"'
       nodeGraph:
         enabled: true

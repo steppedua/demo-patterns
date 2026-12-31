@@ -1,8 +1,8 @@
 {
   "uid": "resilience",
-  "title": "01 · HTTP resilience",
+  "title": "01 · HTTP · Тариф доставки",
   "schemaVersion": 40,
-  "version": 1,
+  "version": 3,
   "refresh": "5s",
   "time": {
     "from": "now-15m",
@@ -18,8 +18,8 @@
   "panels": [
     {
       "id": 1,
-      "title": "Логические вызовы и физические попытки / sec",
-      "description": "",
+      "title": "Запросы тарифа и сетевые попытки в секунду",
+      "description": "TimeLimiter считает операции целиком, Circuit Breaker учитывает каждую завершённую попытку. Отклонённые вызовы до WireMock не доходят.",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
@@ -34,8 +34,14 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "rate({__name__=~\"demo_stock_(logical|attempts)_total\"}[1m])",
-          "legendFormat": "{{__name__}}",
+          "expr": "sum(rate(resilience4j_timelimiter_calls_total{name=\"delivery\"}[1m]))",
+          "legendFormat": "Запросы тарифа",
+          "exemplar": true
+        },
+        {
+          "refId": "B",
+          "expr": "sum(rate(resilience4j_circuitbreaker_calls_seconds_count{name=\"delivery\"}[1m]))",
+          "legendFormat": "HTTP-попытки",
           "exemplar": true
         }
       ],
@@ -58,9 +64,9 @@
     },
     {
       "id": 2,
-      "title": "Circuit: 0 CLOSED · 1 OPEN · 2 HALF_OPEN",
-      "description": "Состояние обновляется при вызове. 5s scrape может пропустить короткий HALF_OPEN.",
-      "type": "timeseries",
+      "title": "Состояние Circuit Breaker во времени",
+      "description": "Показания с интервалом 5 секунд. Быстрый переход через HALF_OPEN может быть виден только в счётчиках и журнале.",
+      "type": "state-timeline",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -74,32 +80,89 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "demo_stock_circuit",
-          "legendFormat": "{{__name__}}",
-          "exemplar": true
+          "expr": "delivery_circuit_state",
+          "legendFormat": "delivery",
+          "instant": false,
+          "range": true
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "short",
-          "min": 0
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "CLOSED",
+                  "color": "green",
+                  "index": 0
+                },
+                "1": {
+                  "text": "OPEN",
+                  "color": "red",
+                  "index": 1
+                },
+                "2": {
+                  "text": "HALF_OPEN",
+                  "color": "orange",
+                  "index": 2
+                },
+                "3": {
+                  "text": "DISABLED",
+                  "color": "gray",
+                  "index": 3
+                },
+                "4": {
+                  "text": "FORCED_OPEN",
+                  "color": "dark-red",
+                  "index": 4
+                },
+                "5": {
+                  "text": "METRICS_ONLY",
+                  "color": "blue",
+                  "index": 5
+                }
+              }
+            }
+          ],
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "gray"
+          },
+          "custom": {
+            "lineWidth": 0,
+            "fillOpacity": 86,
+            "spanNulls": false
+          }
         },
         "overrides": []
       },
       "options": {
+        "mergeValues": true,
+        "showValue": "never",
+        "alignValue": "center",
+        "rowHeight": 0.72,
         "legend": {
           "displayMode": "list",
-          "placement": "bottom"
+          "placement": "bottom",
+          "showLegend": true
         },
         "tooltip": {
-          "mode": "multi"
+          "mode": "single"
         }
-      }
+      },
+      "links": [
+        {
+          "title": "Открыть Circuit Breaker",
+          "url": "/d/circuit-breaker",
+          "targetBlank": false
+        }
+      ]
     },
     {
       "id": 3,
-      "title": "Retry и отклонения / sec",
-      "description": "",
+      "title": "Повторы и отклонения в секунду",
+      "description": "Retry может получить отказ открытого breaker до HTTP. Число повторов и дополнительных HTTP-попыток может различаться.",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
@@ -114,8 +177,14 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "rate({__name__=~\"demo_stock_(retries|rejected)_total\"}[1m])",
-          "legendFormat": "{{__name__}}",
+          "expr": "rate(delivery_retries_total[1m])",
+          "legendFormat": "Повторы",
+          "exemplar": true
+        },
+        {
+          "refId": "B",
+          "expr": "rate(resilience4j_circuitbreaker_not_permitted_calls_total{name=\"delivery\"}[1m])",
+          "legendFormat": "Отклонено",
           "exemplar": true
         }
       ],
@@ -138,8 +207,8 @@
     },
     {
       "id": 4,
-      "title": "p95 внешнего запроса /api/demo/stock",
-      "description": "Гистограммная оценка; при малой выборке смотрите elapsedMs в ответе.",
+      "title": "Время ответа API тарифа · p95",
+      "description": "Оценка по гистограмме входящих запросов за 2 минуты. Сюда входят повторы и паузы. Без новых запросов значение не определено.",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
@@ -154,8 +223,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(http_server_requests_seconds_bucket{uri=\"/api/demo/stock\"}[2m])))",
-          "legendFormat": "{{__name__}}",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(http_server_requests_seconds_bucket{uri=\"/api/delivery/quotes/{zone}\"}[2m])))",
+          "legendFormat": "p95",
           "exemplar": true
         }
       ],
@@ -178,8 +247,8 @@
     },
     {
       "id": 5,
-      "title": "Ошибки логических вызовов, всего с запуска",
-      "description": "",
+      "title": "Ошибки и таймауты с запуска приложения",
+      "description": "Ошибка операции включает отказы открытой цепи. TIMEOUT означает срабатывание общего ограничения времени.",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
@@ -194,8 +263,14 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "demo_stock_failures_total",
-          "legendFormat": "{{__name__}}",
+          "expr": "resilience4j_timelimiter_calls_total{name=\"delivery\",kind=\"failed\"}",
+          "legendFormat": "Ошибки",
+          "exemplar": true
+        },
+        {
+          "refId": "B",
+          "expr": "resilience4j_timelimiter_calls_total{name=\"delivery\",kind=\"timeout\"}",
+          "legendFormat": "Таймауты",
           "exemplar": true
         }
       ],
@@ -218,8 +293,8 @@
     },
     {
       "id": 6,
-      "title": "Усиление нагрузки: attempts / logical",
-      "description": "В OPEN отношение может быть меньше 1: вызов отклонён до сети.",
+      "title": "Среднее число HTTP-попыток на запрос",
+      "description": "При отсутствии запросов отношение не определено. Для OPEN возможны нулевые значения.",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
@@ -234,8 +309,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(rate(demo_stock_attempts_total[1m])) / clamp_min(sum(rate(demo_stock_logical_total[1m])), 0.001)",
-          "legendFormat": "{{__name__}}",
+          "expr": "sum(rate(resilience4j_circuitbreaker_calls_seconds_count{name=\"delivery\"}[1m])) / (sum(rate(resilience4j_timelimiter_calls_total{name=\"delivery\"}[1m])) > 0)",
+          "legendFormat": "Попыток на запрос",
           "exemplar": true
         }
       ],
@@ -273,21 +348,39 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "{service_name=\"demo-patterns\"} |~ \"stock_|circuit_transition\""
+          "expr": "{service_name=\"patterns-mini\"} |~ \"Delivery quote|Retry delivery|Circuit Breaker delivery\""
         }
       ],
       "options": {
         "showTime": true,
         "wrapLogMessage": true,
         "sortOrder": "Descending"
-      }
+      },
+      "description": "Начало вызова, паузы повторов и смены состояния цепи. По TraceID запроса можно открыть трассу в Tempo."
     }
   ],
   "links": [
     {
-      "title": "Доклад",
-      "url": "http://localhost:8080",
-      "targetBlank": true
+      "title": "Outbox",
+      "type": "link",
+      "url": "/d/outbox",
+      "includeVars": false,
+      "keepTime": true,
+      "targetBlank": false
+    },
+    {
+      "title": "Circuit Breaker",
+      "type": "link",
+      "url": "/d/circuit-breaker",
+      "includeVars": false,
+      "keepTime": true,
+      "targetBlank": false
+    },
+    {
+      "title": "Паттерны",
+      "url": "http://127.0.0.1:18080/",
+      "targetBlank": true,
+      "type": "link"
     }
   ]
 }
